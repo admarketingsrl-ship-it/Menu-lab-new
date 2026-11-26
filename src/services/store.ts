@@ -123,6 +123,8 @@ export const getStoredRestaurantsList = (): RestaurantInfo[] => {
         adminPassword: r.adminPassword || match?.adminPassword || 'password123',
         menuTheme: r.menuTheme || match?.menuTheme || 'standard',
         menuThemeBackground: r.menuThemeBackground || match?.menuThemeBackground || 'white',
+        aiAgentEnabled: r.aiAgentEnabled ?? match?.aiAgentEnabled ?? false,
+        aiMonthlyTokenLimit: r.aiMonthlyTokenLimit ?? match?.aiMonthlyTokenLimit ?? 500000,
         subscription: r.subscription || match?.subscription || {
           planName: 'Abbonamento Mensile',
           status: 'Attivo',

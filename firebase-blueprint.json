@@ -44,6 +44,21 @@
         "isSpecial": { "type": "boolean" }
       },
       "required": ["id", "name", "price", "category"]
+    },
+    "AiUsageSummary": {
+      "title": "AiUsageSummary",
+      "description": "Monthly AI token consumption summary per restaurant and feature",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "promptTokens": { "type": "number" },
+        "outputTokens": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "requestsCount": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["restaurantId", "monthKey", "totalTokens", "requestsCount"]
     }
   },
   "firestore": {
@@ -58,6 +73,10 @@
     "/restaurants/{restaurantId}/dishes/{dishId}": {
       "schema": "Dish",
       "description": "Menu dishes for a specific restaurant"
+    },
+    "/restaurants/{restaurantId}/aiUsage/{monthKey}": {
+      "schema": "AiUsageSummary",
+      "description": "Monthly AI token consumption counters per restaurant broken down by feature"
     }
   }
 }

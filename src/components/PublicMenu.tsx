@@ -970,14 +970,16 @@ export const PublicMenu: React.FC = () => {
             <span className="truncate">Conto</span>
           </button>
 
-          {/* Button 3: AI Sommelier */}
-          <button
-            onClick={() => setIsAiModalOpen(true)}
-            className="p-2 sm:p-3 rounded-xl bg-white/10 hover:bg-white/20 text-amber-400 transition-all flex-shrink-0"
-            title="AI Sommelier"
-          >
-            <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          </button>
+          {/* Button 3: AI Agent (Purchasable Add-on per Restaurant) */}
+          {restaurant.aiAgentEnabled && (
+            <button
+              onClick={() => setIsAiModalOpen(true)}
+              className="p-2 sm:p-3 rounded-xl bg-gradient-to-tr from-amber-500/25 to-orange-500/25 hover:from-amber-500/40 hover:to-orange-500/40 border border-amber-400/30 text-amber-400 transition-all flex-shrink-0 cursor-pointer"
+              title="Agente AI del Locale"
+            >
+              <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+          )}
 
           {/* Button 4: Recensisci */}
           <button
@@ -1035,11 +1037,36 @@ export const PublicMenu: React.FC = () => {
         onApplyCoupon={handleApplyCouponCode}
       />
 
-      <AiSommelierModal
-        isOpen={isAiModalOpen}
-        onClose={() => setIsAiModalOpen(false)}
-        dishes={dishes}
-      />
+      {restaurant.aiAgentEnabled && (
+        <AiSommelierModal
+          isOpen={isAiModalOpen}
+          onClose={() => setIsAiModalOpen(false)}
+          dishes={dishes}
+          restaurant={restaurant}
+          tableNumber={tableNumber}
+          onAddDishToCart={(dish, quantity, notes) => {
+            setCartItems((prev) => {
+              const existing = prev.find((i) => i.dish.id === dish.id);
+              if (existing) {
+                return prev.map((i) =>
+                  i.dish.id === dish.id
+                    ? { ...i, quantity: i.quantity + quantity, notes: notes || i.notes }
+                    : i
+                );
+              }
+              return [...prev, { dish, quantity, notes }];
+            });
+          }}
+          onTriggerWaiterCall={(type, message) => {
+            void handleWaiterCallSubmit({
+              restaurantId: restaurant.id,
+              tableNumber,
+              type,
+              message,
+            });
+          }}
+        />
+      )}
 
       <TableClosedModal
         isOpen={isTableClosedModalOpen}

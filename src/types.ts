@@ -27,12 +27,43 @@ export interface PromoPopup {
   active: boolean;
 }
 
+export type AiFeatureKey = 'menu_agent' | 'menu_import' | 'dish_image' | 'other_ai';
+
+export interface AiFeatureUsage {
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  requestsCount: number;
+}
+
+export interface RestaurantAiUsage {
+  restaurantId: string;
+  monthKey: string; // e.g. '2026-11'
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  requestsCount: number;
+  updatedAt: number;
+  byFeature: Record<AiFeatureKey, AiFeatureUsage>;
+}
+
+export interface AiUsageRecord {
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  feature: AiFeatureKey;
+  model: string;
+  timestamp: number;
+}
+
 export interface SubscriptionInfo {
   planName: string;
   status: 'Attivo' | 'In Scadenza' | 'Scaduto';
   endDate: string;
   monthlyFee: number;
   tableOrderingEnabled?: boolean;
+  aiAgentEnabled?: boolean;
+  aiMonthlyTokenLimit?: number;
 }
 
 export interface RestaurantInfo {
@@ -61,6 +92,8 @@ export interface RestaurantInfo {
   subscription?: SubscriptionInfo;
   tables?: string[]; // e.g. ['Tavolo 1', 'Tavolo 2', ...]
   tableOrderingEnabled?: boolean; // Feature flag for ordering directly from table QR
+  aiAgentEnabled?: boolean; // Purchasable add-on flag for AI Menu Agent
+  aiMonthlyTokenLimit?: number; // Monthly token allowance (0 = unlimited)
   menuTheme?: 'standard' | 'casual' | 'luxury'; // Visual theme for customer menu layout
   menuThemeBackground?: 'white' | 'black'; // Background color choice for standard layout
 }

@@ -1,17 +1,26 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   ShieldAlert, Building2, Calendar, DollarSign, Plus, Edit3, CheckCircle, 
   AlertTriangle, ArrowLeft, KeyRound, Copy, Eye, EyeOff, Lock, Unlock, 
-  Trash2, RefreshCw, Clock, Check, AlertCircle, Sparkles, ExternalLink, QrCode, ShoppingBag
+  Trash2, RefreshCw, Clock, Check, AlertCircle, Sparkles, ExternalLink, QrCode, ShoppingBag, Cpu, BarChart3, X
 } from 'lucide-react';
-import { RestaurantInfo, SubscriptionInfo } from '../types';
+import { AiFeatureKey, RestaurantAiUsage, RestaurantInfo } from '../types';
 import { 
   getStoredRestaurantsList, saveStoredRestaurantsList, 
   setCurrentRestaurantId, resetToDefaultRestaurants,
   saveStoredDishes, saveStoredCategories
 } from '../services/store';
-import { createStarterDishesForRestaurant, DEFAULT_STARTER_CATEGORIES } from '../data/initialData';
 import { realtimeManager } from '../services/realtime';
+import {
+  AI_FEATURE_LABELS,
+  createEmptyRestaurantAiUsage,
+  estimateAiCostEur,
+  formatTokens,
+  getCurrentMonthKey,
+  getStoredAiUsage,
+  resetRestaurantAiUsage,
+  subscribeToRestaurantAiUsage,
+} from '../services/aiUsage';
 
 interface SuperAdminDashboardProps {
   onBackToApp: () => void;
@@ -34,6 +43,28 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
   // Modals
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<RestaurantInfo | null>(null);
+  const [usageDetailClient, setUsageDetailClient] = useState<RestaurantInfo | null>(null);
+
+  // Live per-client AI token consumption map
+  const [aiUsageMap, setAiUsageMap] = useState<Record<string, RestaurantAiUsage>>(() => {
+    const initialMap: Record<string, RestaurantAiUsage> = {};
+    getStoredRestaurantsList().forEach((r) => {
+      initialMap[r.id] = getStoredAiUsage(r.id);
+    });
+    return initialMap;
+  });
+
+  useEffect(() => {
+    if (restaurants.length === 0) return;
+    const unsubs = restaurants.map((r) =>
+      subscribeToRestaurantAiUsage(r.id, (usage) => {
+        setAiUsageMap((prev) => ({ ...prev, [r.id]: usage }));
+      })
+    );
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [restaurants]);
 
   // Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -121,6 +152,39 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
     showToast('Modalità ordine dal tavolo aggiornata per il locale!');
   };
 
+  // Toggle Purchasable AI Menu Agent Add-on
+  const handleToggleAiAgent = (restId: string) => {
+    let activatedName = '';
+    let nextState = false;
+    const updated = restaurants.map(r => {
+      if (r.id === restId) {
+        nextState = !r.aiAgentEnabled;
+        activatedName = r.name;
+        const updatedRest: RestaurantInfo = {
+          ...r,
+          aiAgentEnabled: nextState,
+          aiMonthlyTokenLimit: r.aiMonthlyTokenLimit ?? 500000,
+          subscription: {
+            ...r.subscription!,
+            aiAgentEnabled: nextState,
+            aiMonthlyTokenLimit: r.aiMonthlyTokenLimit ?? 500000,
+          }
+        };
+        realtimeManager.broadcastRestaurant(updatedRest);
+        return updatedRest;
+      }
+      return r;
+    });
+
+    setRestaurants(updated);
+    saveStoredRestaurantsList(updated);
+    showToast(
+      nextState
+        ? `Agente AI Menu attivato per "${activatedName}"!`
+        : `Agente AI Menu disattivato per "${activatedName}".`
+    );
+  };
+
   // Quick +30 days extension
   const handleAdd30Days = (restId: string) => {
     const updated = restaurants.map(r => {
@@ -176,6 +240,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
     const phone = (formData.get('phone') as string).trim() || '+39 081 000 0000';
     const menuTheme = (formData.get('menuTheme') as 'standard' | 'casual' | 'luxury') || 'standard';
     const menuThemeBackground = (formData.get('menuThemeBackground') as 'white' | 'black') || 'white';
+    const aiAgentEnabled = formData.get('aiAgentEnabled') === 'on';
+    const aiMonthlyTokenLimit = Math.max(0, Number(formData.get('aiMonthlyTokenLimit') ?? 500000));
 
     const newRest: RestaurantInfo = {
       id,
@@ -196,11 +262,15 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
       tables: ['Tavolo 1'],
       menuTheme,
       menuThemeBackground,
+      aiAgentEnabled,
+      aiMonthlyTokenLimit,
       subscription: {
         planName,
         monthlyFee,
         endDate,
         status: 'Attivo',
+        aiAgentEnabled,
+        aiMonthlyTokenLimit,
       },
       promoPopup: {
         title: `Benvenuto da ${name}!`,
@@ -241,20 +311,27 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
     const status = formData.get('status') as 'Attivo' | 'In Scadenza' | 'Scaduto';
     const menuTheme = (formData.get('menuTheme') as 'standard' | 'casual' | 'luxury') || 'standard';
     const menuThemeBackground = (formData.get('menuThemeBackground') as 'white' | 'black') || 'white';
+    const aiAgentEnabled = formData.get('aiAgentEnabled') === 'on';
+    const aiMonthlyTokenLimit = Math.max(0, Number(formData.get('aiMonthlyTokenLimit') ?? 500000));
 
     const updated = restaurants.map(r => {
       if (r.id === editingClient.id) {
-        const updatedRest = {
+        const updatedRest: RestaurantInfo = {
           ...r,
           adminEmail,
           adminPassword,
           menuTheme,
           menuThemeBackground,
+          aiAgentEnabled,
+          aiMonthlyTokenLimit,
           subscription: {
             planName,
             monthlyFee,
             endDate,
             status,
+            tableOrderingEnabled: r.tableOrderingEnabled,
+            aiAgentEnabled,
+            aiMonthlyTokenLimit,
           }
         };
         realtimeManager.broadcastRestaurant(updatedRest);
@@ -297,6 +374,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
     const isActive = r.subscription?.status === 'Attivo' && new Date(r.subscription.endDate) >= new Date();
     return acc + (isActive ? (r.subscription?.monthlyFee || 49) : 0);
   }, 0);
+  const totalPlatformAiTokens = restaurants.reduce(
+    (acc, r) => acc + (aiUsageMap[r.id]?.totalTokens || 0),
+    0
+  );
+  const aiEnabledClientsCount = restaurants.filter((r) => r.aiAgentEnabled).length;
 
   // If locked, render PIN screen
   if (!isUnlocked) {
@@ -451,41 +533,50 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
         </div>
         
         {/* KPI Summary Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          <div className="bg-zinc-900 rounded-3xl p-6 border border-zinc-800 shadow-sm relative overflow-hidden">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="bg-zinc-900 rounded-3xl p-5 border border-zinc-800 shadow-sm relative overflow-hidden">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Clienti Totali</p>
+              <p className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Clienti Totali</p>
               <Building2 className="w-5 h-5 text-amber-500" />
             </div>
             <h3 className="text-3xl font-black mt-2 text-white">{totalClients}</h3>
-            <p className="text-xs text-zinc-400 mt-1">Locali registrati nella piattaforma</p>
+            <p className="text-xs text-zinc-400 mt-1">Locali registrati</p>
           </div>
 
-          <div className="bg-zinc-900 rounded-3xl p-6 border border-zinc-800 shadow-sm relative overflow-hidden">
+          <div className="bg-zinc-900 rounded-3xl p-5 border border-zinc-800 shadow-sm relative overflow-hidden">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Abbonamenti Attivi</p>
+              <p className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Abbonamenti Attivi</p>
               <CheckCircle className="w-5 h-5 text-emerald-400" />
             </div>
             <h3 className="text-3xl font-black mt-2 text-emerald-400">{activeClients}</h3>
-            <p className="text-xs text-emerald-500/80 mt-1">Accesso al portale autorizzato</p>
+            <p className="text-xs text-emerald-500/80 mt-1">Portale autorizzato</p>
           </div>
 
-          <div className="bg-zinc-900 rounded-3xl p-6 border border-zinc-800 shadow-sm relative overflow-hidden">
+          <div className="bg-zinc-900 rounded-3xl p-5 border border-zinc-800 shadow-sm relative overflow-hidden">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Scaduti o Sospesi</p>
+              <p className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Scaduti / Sospesi</p>
               <AlertTriangle className="w-5 h-5 text-red-400" />
             </div>
             <h3 className="text-3xl font-black mt-2 text-red-400">{expiredClients}</h3>
-            <p className="text-xs text-red-500/80 mt-1">Accesso admin bloccato</p>
+            <p className="text-xs text-red-500/80 mt-1">Accesso bloccato</p>
           </div>
 
-          <div className="bg-zinc-900 rounded-3xl p-6 border border-zinc-800 shadow-sm relative overflow-hidden">
+          <div className="bg-zinc-900 rounded-3xl p-5 border border-zinc-800 shadow-sm relative overflow-hidden">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Fatturato MRR</p>
+              <p className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Fatturato MRR</p>
               <DollarSign className="w-5 h-5 text-amber-400" />
             </div>
-            <h3 className="text-3xl font-black mt-2 text-amber-400">€{totalMRR}/mese</h3>
-            <p className="text-xs text-zinc-400 mt-1">Ricavi ricorrenti dai canoni</p>
+            <h3 className="text-3xl font-black mt-2 text-amber-400">€{totalMRR}</h3>
+            <p className="text-xs text-zinc-400 mt-1">Canoni ricorrenti/mese</p>
+          </div>
+
+          <div className="bg-zinc-900 rounded-3xl p-5 border border-amber-500/30 shadow-sm relative overflow-hidden">
+            <div className="flex items-center justify-between">
+              <p className="text-[11px] font-semibold text-amber-400 uppercase tracking-wider">Token AI ({getCurrentMonthKey()})</p>
+              <Cpu className="w-5 h-5 text-amber-400" />
+            </div>
+            <h3 className="text-2xl sm:text-3xl font-black mt-2 text-white">{formatTokens(totalPlatformAiTokens)}</h3>
+            <p className="text-xs text-zinc-400 mt-1">{aiEnabledClientsCount} locali con Agente AI</p>
           </div>
         </div>
 
@@ -540,6 +631,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
                   <th className="p-4">Data Fine Abbonamento</th>
                   <th className="p-4 text-center">Stato Portale</th>
                   <th className="p-4 text-center">Ordine dal Tavolo</th>
+                  <th className="p-4 text-center">Agente AI (Add-on)</th>
+                  <th className="p-4">Consumi Token AI</th>
                   <th className="p-4 text-right">Azioni Agenzia</th>
                 </tr>
               </thead>
@@ -687,6 +780,65 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
                           <ShoppingBag className="w-3.5 h-3.5" />
                           {rest.tableOrderingEnabled ? 'Sbloccato' : 'Disattivato'}
                         </button>
+                      </td>
+
+                      {/* Agente AI (Add-on Acquistabile Toggle) */}
+                      <td className="p-4 text-center">
+                        <button
+                          onClick={() => handleToggleAiAgent(rest.id)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${
+                            rest.aiAgentEnabled
+                              ? 'bg-gradient-to-r from-amber-500/25 to-orange-500/25 text-amber-300 border border-amber-500/40 hover:from-amber-500/35 hover:to-orange-500/35'
+                              : 'bg-zinc-800 text-zinc-500 border border-zinc-700 hover:bg-zinc-700'
+                          }`}
+                          title="Attiva o disattiva il modulo aggiuntivo Agente AI Menu per questo cliente"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          {rest.aiAgentEnabled ? 'Attivo' : 'Disattivato'}
+                        </button>
+                      </td>
+
+                      {/* Consumi Token AI per Cliente */}
+                      <td className="p-4">
+                        {(() => {
+                          const clientUsage = aiUsageMap[rest.id] || createEmptyRestaurantAiUsage(rest.id);
+                          const limit = Number(rest.aiMonthlyTokenLimit ?? 500000);
+                          const pct = limit > 0 ? Math.min(100, Math.round((clientUsage.totalTokens / limit) * 100)) : 0;
+                          return (
+                            <div className="space-y-1.5 min-w-[155px]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono font-bold text-white text-[11px]">
+                                  {formatTokens(clientUsage.totalTokens)} tok
+                                </span>
+                                <button
+                                  onClick={() => setUsageDetailClient(rest)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-amber-400 text-[10px] font-bold border border-zinc-700 cursor-pointer"
+                                  title="Vedi dettaglio consumi token per funzione"
+                                >
+                                  <BarChart3 className="w-3 h-3" />
+                                  Dettagli
+                                </button>
+                              </div>
+                              {limit > 0 ? (
+                                <>
+                                  <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full ${
+                                        pct >= 100 ? 'bg-red-500' : pct >= 80 ? 'bg-amber-500' : 'bg-emerald-500'
+                                      }`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                  <p className="text-[10px] text-zinc-500 font-mono">
+                                    Limite: {formatTokens(limit)} ({pct}%)
+                                  </p>
+                                </>
+                              ) : (
+                                <p className="text-[10px] text-zinc-500">Illimitato • {clientUsage.requestsCount} req</p>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Azioni */}
@@ -913,6 +1065,30 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
                     />
                   </div>
                 </div>
+
+                {/* Add-on Agente AI & Quota Token */}
+                <div className="pt-3 border-t border-zinc-800 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <label className="flex items-center gap-2 text-xs font-bold text-amber-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="aiAgentEnabled"
+                      className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500"
+                    />
+                    <span>Attiva Add-on Agente AI Menu</span>
+                  </label>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-zinc-400">Soglia Token AI / Mese (0 = illimitato)</label>
+                    <input
+                      type="number"
+                      name="aiMonthlyTokenLimit"
+                      min="0"
+                      step="10000"
+                      defaultValue={500000}
+                      className="w-full px-3 py-2 rounded-xl bg-zinc-800 border border-zinc-700 text-xs text-white focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-zinc-800">
@@ -1055,6 +1231,31 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
                     <option value="Scaduto">Scaduto (Accesso Bloccato)</option>
                   </select>
                 </div>
+
+                {/* Add-on Agente AI & Quota Token */}
+                <div className="pt-3 border-t border-zinc-800 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <label className="flex items-center gap-2 text-xs font-bold text-amber-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="aiAgentEnabled"
+                      defaultChecked={Boolean(editingClient.aiAgentEnabled)}
+                      className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500"
+                    />
+                    <span>Agente AI Menu (Add-on)</span>
+                  </label>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-zinc-400">Soglia Token AI / Mese (0 = illimitato)</label>
+                    <input
+                      type="number"
+                      name="aiMonthlyTokenLimit"
+                      min="0"
+                      step="10000"
+                      defaultValue={editingClient.aiMonthlyTokenLimit ?? 500000}
+                      className="w-full px-3 py-2 rounded-xl bg-zinc-800 border border-zinc-700 text-xs text-white focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-zinc-800">
@@ -1076,6 +1277,136 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onBack
           </div>
         </div>
       )}
+
+      {/* MODAL: DETTAGLIO CONSUMI TOKEN AI PER CLIENTE */}
+      {usageDetailClient && (() => {
+        const usage = aiUsageMap[usageDetailClient.id] || createEmptyRestaurantAiUsage(usageDetailClient.id);
+        const estCostEur = estimateAiCostEur(usage.promptTokens, usage.outputTokens);
+        const limit = Number(usageDetailClient.aiMonthlyTokenLimit ?? 500000);
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn"
+            onClick={() => setUsageDetailClient(null)}
+          >
+            <div
+              className="bg-zinc-900 rounded-3xl max-w-2xl w-full p-6 sm:p-8 border border-zinc-800 shadow-2xl relative space-y-6 max-h-[90vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                onClick={() => setUsageDetailClient(null)}
+                className="absolute top-4 right-4 p-2 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center border border-amber-500/30">
+                  <BarChart3 className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-black text-white">
+                    Consumi Token AI • {usageDetailClient.name}
+                  </h3>
+                  <p className="text-xs text-zinc-400">
+                    Mese di riferimento: <span className="font-mono text-amber-400">{usage.monthKey}</span> • Modulo Tavoli:{' '}
+                    <strong className={usageDetailClient.aiAgentEnabled ? 'text-emerald-400' : 'text-zinc-400'}>
+                      {usageDetailClient.aiAgentEnabled ? 'ATTIVO' : 'DISATTIVATO'}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800">
+                  <p className="text-[10px] font-bold uppercase text-zinc-400">Token Totali</p>
+                  <p className="text-lg font-black text-white mt-1">{formatTokens(usage.totalTokens)}</p>
+                  {limit > 0 && (
+                    <p className="text-[10px] text-zinc-500">su {formatTokens(limit)}</p>
+                  )}
+                </div>
+                <div className="p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800">
+                  <p className="text-[10px] font-bold uppercase text-zinc-400">Input (Prompt)</p>
+                  <p className="text-lg font-black text-amber-400 mt-1">{formatTokens(usage.promptTokens)}</p>
+                  <p className="text-[10px] text-zinc-500">Contesto e media</p>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800">
+                  <p className="text-[10px] font-bold uppercase text-zinc-400">Output (Risposte)</p>
+                  <p className="text-lg font-black text-emerald-400 mt-1">{formatTokens(usage.outputTokens)}</p>
+                  <p className="text-[10px] text-zinc-500">{usage.requestsCount} chiamate</p>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800">
+                  <p className="text-[10px] font-bold uppercase text-zinc-400">Costo Stimato</p>
+                  <p className="text-lg font-black text-white mt-1">€{estCostEur.toFixed(4)}</p>
+                  <p className="text-[10px] text-zinc-500">Indicativo API</p>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <h4 className="text-xs font-black uppercase tracking-wider text-amber-400">
+                  Ripartizione Consumi per Funzione AI
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {(['menu_agent', 'menu_import', 'dish_image', 'other_ai'] as AiFeatureKey[]).map((feat) => {
+                    const stats = usage.byFeature[feat];
+                    const share =
+                      usage.totalTokens > 0
+                        ? Math.round(((stats?.totalTokens || 0) / usage.totalTokens) * 100)
+                        : 0;
+                    return (
+                      <div
+                        key={feat}
+                        className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-white">{AI_FEATURE_LABELS[feat]}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 font-mono text-[10px] font-bold">
+                            {share}%
+                          </span>
+                        </div>
+                        <div className="flex items-baseline justify-between">
+                          <span className="text-base font-black text-amber-400 font-mono">
+                            {formatTokens(stats?.totalTokens || 0)} tok
+                          </span>
+                          <span className="text-[11px] text-zinc-400">
+                            {stats?.requestsCount || 0} richieste
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-zinc-500 font-mono">
+                          In: {formatTokens(stats?.promptTokens || 0)} • Out: {formatTokens(stats?.outputTokens || 0)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-4 border-t border-zinc-800">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (confirm(`Vuoi azzerare il contatore token del mese per "${usageDetailClient.name}"?`)) {
+                      const reset = await resetRestaurantAiUsage(usageDetailClient.id);
+                      setAiUsageMap((prev) => ({ ...prev, [usageDetailClient.id]: reset }));
+                      showToast(`Contatore AI azzerato per "${usageDetailClient.name}".`);
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-red-950/60 hover:bg-red-900/70 text-red-400 font-bold text-xs border border-red-900/60 cursor-pointer"
+                >
+                  Azzera Contatore Mese
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setUsageDetailClient(null)}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-zinc-950 font-black text-xs cursor-pointer"
+                >
+                  Chiudi
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );

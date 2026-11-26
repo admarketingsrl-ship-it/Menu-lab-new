@@ -1,6 +1,6 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { FunctionDeclaration, GoogleGenAI, Type } from '@google/genai';
 import * as dotenv from 'dotenv';
 
 dotenv.config();
@@ -22,6 +22,47 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+type AiFeature = 'menu_agent' | 'menu_import' | 'dish_image' | 'other_ai';
+
+function extractUsage(response: any, feature: AiFeature) {
+  const meta = response?.usageMetadata || {};
+  const promptTokens = Number(meta.promptTokenCount || 0);
+  const candidatesTokens = Number(meta.candidatesTokenCount || 0);
+  const thoughtsTokens = Number(meta.thoughtsTokenCount || 0);
+  const outputTokens = candidatesTokens + thoughtsTokens;
+  const totalTokens = Number(meta.totalTokenCount || promptTokens + outputTokens);
+
+  return {
+    promptTokens,
+    outputTokens,
+    totalTokens,
+    feature,
+    model: MODEL_NAME,
+    timestamp: Date.now(),
+  };
+}
+
+function sumUsages(usages: ReturnType<typeof extractUsage>[], feature: AiFeature) {
+  return usages.reduce(
+    (acc, u) => ({
+      promptTokens: acc.promptTokens + u.promptTokens,
+      outputTokens: acc.outputTokens + u.outputTokens,
+      totalTokens: acc.totalTokens + u.totalTokens,
+      feature,
+      model: MODEL_NAME,
+      timestamp: Date.now(),
+    }),
+    {
+      promptTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      feature,
+      model: MODEL_NAME,
+      timestamp: Date.now(),
+    }
+  );
+}
+
 function sanitizeSvg(rawSvg: string): string {
   const match = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
   if (!match) {
@@ -29,14 +70,12 @@ function sanitizeSvg(rawSvg: string): string {
   }
 
   let svg = match[0]
-    // Remove potentially unsafe elements
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
     .replace(/<object[\s\S]*?<\/object>/gi, '')
     .replace(/<embed[^>]*\/?>/gi, '')
     .replace(/<link[^>]*\/?>/gi, '')
-    // Remove inline event handlers and javascript: URLs
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(?:"\s*data:text\/html[^"]*"|'\s*data:text\/html[^']*')/gi, '');
@@ -62,7 +101,302 @@ async function createServer() {
   const app = express();
   app.use(express.json({ limit: '50mb' }));
 
-  // Gemini AI Sommelier Proxy Endpoint
+  // Interactive Table AI Agent Endpoint (Function Calling + Token Metering)
+  app.post('/api/ai/agent', async (req, res) => {
+    const {
+      restaurantName,
+      tableNumber,
+      tableOrderingEnabled,
+      dishes,
+      history,
+      message,
+    } = req.body || {};
+
+    if (!message || typeof message !== 'string' || !message.trim()) {
+      return res.status(400).json({ error: 'Inserisci un messaggio per l\'agente AI.' });
+    }
+
+    try {
+      const ai = getAiClient();
+      const dishList = Array.isArray(dishes) ? dishes : [];
+
+      const menuCatalog = dishList
+        .map(
+          (d: any) =>
+            `[ID:${d.id}] ${d.name} | Cat:${d.category} | €${Number(d.price || 0).toFixed(2)} | Disp:${
+              d.isAvailable !== false ? 'SI' : 'ESAURITO'
+            } | Allergeni:${(d.allergens || []).join(', ') || 'nessuno'} | Dieta:${
+              (d.dietary || []).join(', ') || 'standard'
+            } | Desc:${d.description || ''}`
+        )
+        .join('\n');
+
+      const highlightDishesDecl: FunctionDeclaration = {
+        name: 'highlight_dishes',
+        description:
+          'Mostra al cliente nel menu interattivo le schede cliccabili dei piatti consigliati (usa gli ID esatti dal menu).',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            dishIds: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Elenco degli ID esatti dei piatti da consigliare e mostrare come schede.',
+            },
+          },
+          required: ['dishIds'],
+        },
+      };
+
+      const callWaiterDecl: FunctionDeclaration = {
+        name: 'call_waiter',
+        description:
+          'Invia una richiesta immediata al cameriere o richiedi il conto per il tavolo del cliente (es. portare acqua, pepe, posate, conto).',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            requestType: {
+              type: Type.STRING,
+              description: 'Tipo di richiesta: "call_waiter" oppure "request_bill".',
+            },
+            message: {
+              type: Type.STRING,
+              description: 'Messaggio chiaro per il cameriere (es. "Portare 1 acqua naturale e pepe").',
+            },
+          },
+          required: ['requestType', 'message'],
+        },
+      };
+
+      const addDishToCartDecl: FunctionDeclaration = {
+        name: 'add_dish_to_cart',
+        description:
+          'Aggiunge un piatto disponibile del menu direttamente al carrello del tavolo del cliente.',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            dishId: {
+              type: Type.STRING,
+              description: 'ID esatto del piatto presente nel menu.',
+            },
+            dishName: {
+              type: Type.STRING,
+              description: 'Nome del piatto.',
+            },
+            quantity: {
+              type: Type.NUMBER,
+              description: 'Quantità da aggiungere (intero positivo, default 1).',
+            },
+            notes: {
+              type: Type.STRING,
+              description: 'Eventuali note di preparazione richieste dal cliente (opzionale).',
+            },
+          },
+          required: ['dishId', 'dishName', 'quantity'],
+        },
+      };
+
+      const functionDeclarations: FunctionDeclaration[] = tableOrderingEnabled
+        ? [highlightDishesDecl, addDishToCartDecl, callWaiterDecl]
+        : [highlightDishesDecl, callWaiterDecl];
+
+      const systemInstruction = `Sei l'Agente AI ufficiale di "${restaurantName || 'MenuLab'}" per il cliente seduto al "${tableNumber || 'Tavolo'}".
+Sei un sommelier, maitre e cameriere virtuale cordiale, preciso e veloce. Rispondi sempre in italiano conciso e naturale.
+
+Catalogo completo dei piatti del locale:
+${menuCatalog || '(Nessun piatto presente al momento)'}
+
+Regole operative:
+1. Basati ESCLUSIVAMENTE sui piatti e prezzi elencati sopra; non inventare mai piatti inesistenti.
+2. Quando consigli specifici piatti dal menu, chiama sempre \`highlight_dishes\` passando i loro \`dishId\` esatti così il cliente vedrà le schede cliccabili in chat.
+3. ${
+        tableOrderingEnabled
+          ? 'Se il cliente chiede esplicitamente di aggiungere o ordinare un piatto nel carrello, chiama `add_dish_to_cart` con `dishId` esatto (solo se Disp:SI).'
+          : 'L\'ordine diretto dal tavolo è disattivato per questo locale: non aggiungere piatti al carrello; limita i consigli a `highlight_dishes` o invita il cliente a chiamare il cameriere.'
+      }
+4. Se il cliente chiede di chiamare il cameriere, portare qualcosa al tavolo (acqua, pepe, ghiaccio, posate) o chiedere il conto, chiama subito \`call_waiter\`.
+5. Non esporre mai ID tecnici (come [ID:...]) nel testo della risposta al cliente.`;
+
+      const normalizedHistory = Array.isArray(history)
+        ? history
+            .slice(-10)
+            .filter((h: any) => h && typeof h.text === 'string' && h.text.trim())
+            .map((h: any) => ({
+              role: h.sender === 'user' ? 'user' : 'model',
+              parts: [{ text: h.text.trim() }],
+            }))
+        : [];
+
+      const contents: any[] = [
+        ...normalizedHistory,
+        { role: 'user', parts: [{ text: message.trim() }] },
+      ];
+
+      const usages: ReturnType<typeof extractUsage>[] = [];
+      const response1 = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents,
+        config: {
+          systemInstruction,
+          tools: [{ functionDeclarations }],
+        },
+      });
+      usages.push(extractUsage(response1, 'menu_agent'));
+
+      const actions: Array<{
+        type: 'add_dish_to_cart' | 'call_waiter';
+        payload: Record<string, any>;
+      }> = [];
+      const recommendedDishIdSet = new Set<string>();
+
+      const functionCalls = response1.functionCalls || [];
+      const previousContent = response1.candidates?.[0]?.content;
+
+      let finalReply = (response1.text || '').trim();
+
+      if (functionCalls.length > 0 && previousContent) {
+        const functionResponseParts: any[] = [];
+
+        for (const fc of functionCalls) {
+          const args = (fc.args || {}) as Record<string, any>;
+
+          if (fc.name === 'highlight_dishes') {
+            const ids = Array.isArray(args.dishIds) ? args.dishIds.map(String) : [];
+            const validIds = ids.filter((id) => dishList.some((d: any) => d.id === id));
+            validIds.forEach((id) => recommendedDishIdSet.add(id));
+
+            functionResponseParts.push({
+              functionResponse: {
+                id: fc.id,
+                name: fc.name,
+                response: {
+                  status: 'ok',
+                  highlightedCount: validIds.length,
+                },
+              },
+            });
+          } else if (fc.name === 'add_dish_to_cart') {
+            const targetDish =
+              dishList.find((d: any) => d.id === args.dishId) ||
+              dishList.find(
+                (d: any) =>
+                  typeof args.dishName === 'string' &&
+                  d.name.toLowerCase() === args.dishName.toLowerCase()
+              );
+
+            if (!tableOrderingEnabled) {
+              functionResponseParts.push({
+                functionResponse: {
+                  id: fc.id,
+                  name: fc.name,
+                  response: {
+                    status: 'error',
+                    reason: 'Ordini diretti dal tavolo non attivi in questo locale.',
+                  },
+                },
+              });
+            } else if (!targetDish || targetDish.isAvailable === false) {
+              functionResponseParts.push({
+                functionResponse: {
+                  id: fc.id,
+                  name: fc.name,
+                  response: {
+                    status: 'error',
+                    reason: 'Piatto non trovato o momentaneamente esaurito.',
+                  },
+                },
+              });
+            } else {
+              const qty = Math.max(1, Math.min(20, Math.round(Number(args.quantity || 1))));
+              const notes = typeof args.notes === 'string' ? args.notes.trim() : '';
+              actions.push({
+                type: 'add_dish_to_cart',
+                payload: {
+                  dishId: targetDish.id,
+                  dishName: targetDish.name,
+                  quantity: qty,
+                  notes,
+                },
+              });
+              recommendedDishIdSet.add(targetDish.id);
+              functionResponseParts.push({
+                functionResponse: {
+                  id: fc.id,
+                  name: fc.name,
+                  response: {
+                    status: 'added',
+                    dishName: targetDish.name,
+                    quantity: qty,
+                  },
+                },
+              });
+            }
+          } else if (fc.name === 'call_waiter') {
+            const reqType = args.requestType === 'request_bill' ? 'request_bill' : 'call_waiter';
+            const reqMsg = String(args.message || 'Assistenza richiesta tramite Agente AI').trim();
+            actions.push({
+              type: 'call_waiter',
+              payload: {
+                requestType: reqType,
+                message: reqMsg,
+              },
+            });
+            functionResponseParts.push({
+              functionResponse: {
+                id: fc.id,
+                name: fc.name,
+                response: {
+                  status: 'sent',
+                  requestType: reqType,
+                  message: reqMsg,
+                },
+              },
+            });
+          }
+        }
+
+        if (functionResponseParts.length > 0 && !finalReply) {
+          const response2 = await ai.models.generateContent({
+            model: MODEL_NAME,
+            contents: [
+              ...contents,
+              previousContent,
+              {
+                role: 'user',
+                parts: functionResponseParts,
+              },
+            ],
+            config: {
+              systemInstruction,
+              tools: [{ functionDeclarations }],
+            },
+          });
+          usages.push(extractUsage(response2, 'menu_agent'));
+          finalReply = (response2.text || '').trim();
+        }
+      }
+
+      if (!finalReply) {
+        finalReply =
+          actions.length > 0
+            ? 'Fatto! Ho eseguito subito la tua richiesta.'
+            : 'Ecco i miei consigli dal nostro menu.';
+      }
+
+      res.json({
+        reply: finalReply,
+        actions,
+        recommendedDishIds: Array.from(recommendedDishIdSet),
+        usage: sumUsages(usages, 'menu_agent'),
+      });
+    } catch (err: any) {
+      console.error('Server-side Gemini API Error (/api/ai/agent):', err);
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      res.status(status).json({ error: err.message || 'Errore nella comunicazione con l\'Agente AI' });
+    }
+  });
+
+  // Gemini AI Sommelier Legacy Proxy Endpoint (kept for compatibility + usage metering)
   app.post('/api/ai/ask', async (req, res) => {
     const { prompt, dishes } = req.body;
 
@@ -77,7 +411,10 @@ async function createServer() {
         contents: `Sei il sommelier, maitre e chef esperto di "MenuLab". Ecco l'elenco completo dei piatti disponibili nel nostro menu:\n${menuSummary}\n\nL'utente richiede:\n"${prompt}"\n\nFornisci una risposta accattivante, professionale, dettagliata e deliziosa in italiano, proponendo abbinamenti vino o menu impacchettati (es. menu degustazione) basati ESATTAMENTE sui piatti presenti nel menu sopra.`,
       });
 
-      res.json({ text: response.text });
+      res.json({
+        text: response.text,
+        usage: extractUsage(response, 'other_ai'),
+      });
     } catch (err: any) {
       console.error('Server-side Gemini API Error (/api/ai/ask):', err);
       const status = typeof err?.status === 'number' ? err.status : 500;
@@ -205,6 +542,7 @@ Regole di estrazione:
       res.json({
         detectedCategories: Array.from(detectedCategoriesSet),
         dishes,
+        usage: extractUsage(response, 'menu_import'),
       });
     } catch (err: any) {
       console.error('Server-side Gemini API Error (/api/ai/parse-menu):', err);
@@ -213,7 +551,7 @@ Regole di estrazione:
     }
   });
 
-  // Gemini AI Custom Culinary Dish Illustration Endpoint (SVG vector illustration via gemini-4-hydrogen)
+  // Gemini AI Custom Culinary Dish Illustration Endpoint
   app.post('/api/ai/generate-dish-image', async (req, res) => {
     const { name, description, category } = req.body || {};
 
@@ -259,6 +597,7 @@ Requisiti stilistici e tecnici:
 
       res.json({
         imageUrl: `data:image/svg+xml;base64,${base64Svg}`,
+        usage: extractUsage(response, 'dish_image'),
       });
     } catch (err: any) {
       console.error('Server-side Gemini API Error (/api/ai/generate-dish-image):', err);

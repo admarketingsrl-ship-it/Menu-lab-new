@@ -35,8 +35,12 @@ export const INITIAL_RESTAURANT: RestaurantInfo = {
     endDate: '2026-12-31',
     monthlyFee: 49,
     tableOrderingEnabled: true,
+    aiAgentEnabled: true,
+    aiMonthlyTokenLimit: 500000,
   },
   tableOrderingEnabled: true,
+  aiAgentEnabled: true,
+  aiMonthlyTokenLimit: 500000,
   activeBanner: {
     title: '🍕 Specialità della Settimana: Pizza Nerano Gourmet',
     subtitle: 'Crema di zucchine di stagione, provola affumicata e chips di provolone del Monaco.',

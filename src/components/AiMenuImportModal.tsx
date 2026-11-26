@@ -126,6 +126,7 @@ export const AiMenuImportModal: React.FC<AiMenuImportModalProps> = ({
 
       try {
         const imageUrl = await generateDishImageWithAi({
+          restaurantId,
           name: currentItem.name,
           description: currentItem.description,
           category: currentItem.category,
@@ -164,6 +165,7 @@ export const AiMenuImportModal: React.FC<AiMenuImportModalProps> = ({
 
     try {
       const result = await parseMenuWithAi({
+        restaurantId,
         fileBase64: payload.fileBase64,
         mimeType: payload.mimeType,
         textContent: payload.textContent,
@@ -296,6 +298,7 @@ export const AiMenuImportModal: React.FC<AiMenuImportModalProps> = ({
 
     try {
       const imageUrl = await generateDishImageWithAi({
+        restaurantId,
         name: item.name,
         description: item.description,
         category: item.category,

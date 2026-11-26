@@ -3,9 +3,9 @@ import {
   LayoutDashboard, UtensilsCrossed, FileSpreadsheet, Bell, QrCode, Settings, 
   Plus, Edit3, Trash2, CheckCircle, AlertCircle, LogOut, Search, Sparkles, 
   Check, Save, RefreshCw, Printer, ShieldCheck, ShieldAlert, HardDrive, CloudUpload, DownloadCloud, Tag, Percent, Copy, ExternalLink,
-  Volume2, VolumeX, Radio, CheckSquare, BellRing, Receipt, ShoppingBag, Utensils, Loader2, Wand2
+  Volume2, VolumeX, Radio, CheckSquare, BellRing, Receipt, ShoppingBag, Utensils, Loader2, Wand2, Cpu
 } from 'lucide-react';
-import { Dish, RestaurantInfo, WaiterCall, ReviewItem, CouponCode, TableOrder } from '../types';
+import { AiFeatureKey, Dish, RestaurantAiUsage, RestaurantInfo, WaiterCall, ReviewItem, CouponCode, TableOrder } from '../types';
 import { 
   getStoredDishes, saveStoredDishes, 
   getStoredRestaurant, saveStoredRestaurant, 
@@ -17,6 +17,12 @@ import {
 import { ExcelImportModal } from './ExcelImportModal';
 import { AiMenuImportModal } from './AiMenuImportModal';
 import { generateDishImageWithAi } from '../services/ai';
+import {
+  AI_FEATURE_LABELS,
+  createEmptyRestaurantAiUsage,
+  formatTokens,
+  subscribeToRestaurantAiUsage,
+} from '../services/aiUsage';
 import { googleSignInWithDrive, getAccessToken, logoutUser, initAuth } from '../services/firebase';
 import { exportMenuToGoogleDrive, listMenuBackupsFromGoogleDrive, downloadMenuFromGoogleDrive, DriveFileItem } from '../services/drive';
 import { soundService } from '../services/sound';
@@ -98,6 +104,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
   const [activeOrderAlert, setActiveOrderAlert] = useState<TableOrder | null>(null);
   const [soundTestToast, setSoundTestToast] = useState(false);
 
+  // Live AI Token Usage State for this restaurant
+  const [aiUsage, setAiUsage] = useState<RestaurantAiUsage>(() =>
+    createEmptyRestaurantAiUsage(initialRest.id)
+  );
+
   // Switch restaurant helper
   const handleSwitchRestaurant = (targetRestId: string) => {
     const found = allRestaurants.find(r => r.id === targetRestId) || getStoredRestaurant(targetRestId);
@@ -165,11 +176,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
       setRestaurant(liveRest);
     }, restaurant.id);
 
+    const unsubAiUsage = subscribeToRestaurantAiUsage(restaurant.id, (liveUsage) => {
+      setAiUsage(liveUsage);
+    });
+
     return () => {
       unsubCalls();
       unsubOrders();
       unsubDishes();
       unsubRest();
+      unsubAiUsage();
     };
   }, [restaurant?.id]);
 
@@ -943,6 +959,100 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
                     Gestisci Tavoli e QR Code
                   </button>
                 </div>
+              </div>
+            </div>
+
+            {/* AI Agent Add-on Status & Token Counter Card */}
+            <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 border border-zinc-200 dark:border-zinc-800 shadow-sm space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-md">
+                    <Cpu className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-base sm:text-lg font-black text-zinc-900 dark:text-white">
+                        Agente AI Menu & Contatore Token ({aiUsage.monthKey})
+                      </h3>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                          restaurant.aiAgentEnabled
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500'
+                        }`}
+                      >
+                        {restaurant.aiAgentEnabled
+                          ? 'Agente AI Tavoli Attivo'
+                          : 'Add-on Tavoli Non Attivo'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-500">
+                      {restaurant.aiAgentEnabled
+                        ? 'I clienti al tavolo possono interagire con l\'Agente AI per consigli, aggiunta piatti al carrello e richieste cameriere.'
+                        : 'Funzionalità aggiuntiva acquistabile: contatta l\'agenzia per attivare l\'Agente AI direttamente sui QR code dei tavoli.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-left sm:text-right flex-shrink-0">
+                  <span className="text-[10px] font-bold uppercase text-zinc-400 block">
+                    Consumo Mensile Totale
+                  </span>
+                  <span className="text-xl font-black text-amber-600 dark:text-amber-400">
+                    {formatTokens(aiUsage.totalTokens)} token
+                  </span>
+                  {Number(restaurant.aiMonthlyTokenLimit || 0) > 0 && (
+                    <span className="text-[11px] text-zinc-400 block">
+                      su {formatTokens(restaurant.aiMonthlyTokenLimit || 0)} inclusi
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {Number(restaurant.aiMonthlyTokenLimit || 0) > 0 && (
+                <div className="w-full h-2.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      aiUsage.totalTokens >= (restaurant.aiMonthlyTokenLimit || 1)
+                        ? 'bg-red-500'
+                        : aiUsage.totalTokens >= (restaurant.aiMonthlyTokenLimit || 1) * 0.8
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500'
+                    }`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (aiUsage.totalTokens / (restaurant.aiMonthlyTokenLimit || 1)) * 100
+                        )
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {(['menu_agent', 'menu_import', 'dish_image', 'other_ai'] as AiFeatureKey[]).map(
+                  (featKey) => {
+                    const stats = aiUsage.byFeature[featKey];
+                    return (
+                      <div
+                        key={featKey}
+                        className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200/70 dark:border-zinc-700/60 space-y-1"
+                      >
+                        <p className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 truncate">
+                          {AI_FEATURE_LABELS[featKey]}
+                        </p>
+                        <p className="text-base font-black text-zinc-900 dark:text-white">
+                          {formatTokens(stats?.totalTokens || 0)}
+                        </p>
+                        <p className="text-[10px] text-zinc-400">
+                          {stats?.requestsCount || 0} richieste AI
+                        </p>
+                      </div>
+                    );
+                  }
+                )}
               </div>
             </div>
           </div>
@@ -2132,6 +2242,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
                       setDishImageAiError(null);
                       try {
                         const aiImg = await generateDishImageWithAi({
+                          restaurantId: restaurant.id,
                           name: editingDish.name,
                           description: editingDish.description,
                           category: editingDish.category || categories[0],
