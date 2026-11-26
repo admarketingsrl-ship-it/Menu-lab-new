@@ -3,7 +3,7 @@ import {
   LayoutDashboard, UtensilsCrossed, FileSpreadsheet, Bell, QrCode, Settings, 
   Plus, Edit3, Trash2, CheckCircle, AlertCircle, LogOut, Search, Sparkles, 
   Check, Save, RefreshCw, Printer, ShieldCheck, ShieldAlert, HardDrive, CloudUpload, DownloadCloud, Tag, Percent, Copy, ExternalLink,
-  Volume2, VolumeX, Radio, CheckSquare, BellRing, Receipt, ShoppingBag, Utensils
+  Volume2, VolumeX, Radio, CheckSquare, BellRing, Receipt, ShoppingBag, Utensils, Loader2, Wand2
 } from 'lucide-react';
 import { Dish, RestaurantInfo, WaiterCall, ReviewItem, CouponCode, TableOrder } from '../types';
 import { 
@@ -15,6 +15,8 @@ import {
   getStoredReviews, getStoredRestaurantsList, setCurrentRestaurantId 
 } from '../services/store';
 import { ExcelImportModal } from './ExcelImportModal';
+import { AiMenuImportModal } from './AiMenuImportModal';
+import { generateDishImageWithAi } from '../services/ai';
 import { googleSignInWithDrive, getAccessToken, logoutUser, initAuth } from '../services/firebase';
 import { exportMenuToGoogleDrive, listMenuBackupsFromGoogleDrive, downloadMenuFromGoogleDrive, DriveFileItem } from '../services/drive';
 import { soundService } from '../services/sound';
@@ -74,12 +76,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
   const [newTableName, setNewTableName] = useState('');
   const [copyToast, setCopyToast] = useState<string | null>(null);
 
-  // Modal for Excel Import
+  // Modal for Excel & AI Menu Import
   const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
+  const [isAiMenuImportOpen, setIsAiMenuImportOpen] = useState(false);
 
   // Dish Editor Modal / Form state
   const [editingDish, setEditingDish] = useState<Partial<Dish> | null>(null);
   const [isDishFormOpen, setIsDishFormOpen] = useState(false);
+  const [isGeneratingDishImage, setIsGeneratingDishImage] = useState(false);
+  const [dishImageAiError, setDishImageAiError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
 
   // New Coupon Form state
@@ -603,6 +608,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
             </button>
 
             <button
+              onClick={() => setIsAiMenuImportOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+              title="Importa menu da foto o file e genera immagini AI"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Importa AI</span>
+            </button>
+
+            <button
               onClick={() => setIsExcelModalOpen(true)}
               className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
               title="Importa o esporta menu da file Excel"
@@ -951,7 +965,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
                 />
               </div>
 
-              <div className="flex items-center gap-3 w-full sm:w-auto">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
+                <button
+                  onClick={() => setIsAiMenuImportOpen(true)}
+                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white font-bold text-xs shadow-lg shadow-amber-500/20 transition-all cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Importa Menu AI
+                </button>
+
                 <button
                   onClick={() => setIsAddingCategory(true)}
                   className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 font-bold text-xs transition-colors cursor-pointer"
@@ -962,6 +984,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
 
                 <button
                   onClick={() => {
+                    setDishImageAiError(null);
                     setEditingDish({ category: categories[0] || 'Antipasti', isAvailable: true, price: 10 });
                     setIsDishFormOpen(true);
                   }}
@@ -1057,12 +1080,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
                     <h4 className="text-base font-bold text-zinc-800 dark:text-zinc-200">
                       Nessun piatto trovato in {filterCategory === 'Tutte' ? 'questo menu' : `categoria "${filterCategory}"`}
                     </h4>
-                    <p className="text-xs text-zinc-500 max-w-sm mx-auto">
-                      Aggiungi subito il primo piatto per <strong>{restaurant.name}</strong> oppure importa l'intero menù con un file Excel.
+                    <p className="text-xs text-zinc-500 max-w-md mx-auto">
+                      Aggiungi subito il primo piatto per <strong>{restaurant.name}</strong> oppure carica una foto o un file del tuo menù attuale con l'Intelligenza Artificiale.
                     </p>
-                    <div className="flex items-center justify-center gap-2 pt-2">
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                      <button
+                        onClick={() => setIsAiMenuImportOpen(true)}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white font-bold text-xs shadow-md flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Importa Menu da Foto / File con AI
+                      </button>
                       <button
                         onClick={() => {
+                          setDishImageAiError(null);
                           setEditingDish({ category: filterCategory !== 'Tutte' ? filterCategory : (categories[0] || 'Antipasti'), isAvailable: true, price: 10 });
                           setIsDishFormOpen(true);
                         }}
@@ -1130,6 +1161,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
                               <div className="flex items-center justify-end gap-2">
                                 <button
                                   onClick={() => {
+                                    setDishImageAiError(null);
                                     setEditingDish(dish);
                                     setIsDishFormOpen(true);
                                   }}
@@ -2014,6 +2046,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
         existingCategories={categories}
       />
 
+      {/* AI Menu Import Modal */}
+      <AiMenuImportModal
+        isOpen={isAiMenuImportOpen}
+        onClose={() => setIsAiMenuImportOpen(false)}
+        existingCategories={categories}
+        restaurantName={restaurant.name}
+        restaurantId={restaurant.id}
+        currency={restaurant.currency || '€'}
+        onImportDishes={(imported, newCats) => {
+          if (newCats.length > 0) {
+            const existingLower = new Set(categories.map((c) => c.toLowerCase()));
+            const mergedCats = [
+              ...categories,
+              ...newCats.filter((c) => !existingLower.has(c.toLowerCase())),
+            ];
+            setCategories(mergedCats);
+            saveStoredCategories(mergedCats, restaurant.id);
+          }
+
+          const combined = [...imported, ...dishes];
+          setDishes(combined);
+          saveStoredDishes(combined, restaurant.id);
+          realtimeManager.broadcastDishes(combined, restaurant.id);
+
+          setCopyToast(`Importati ${imported.length} piatti${newCats.length > 0 ? ` e ${newCats.length} categorie` : ''} con AI!`);
+          setTimeout(() => setCopyToast(null), 3500);
+        }}
+      />
+
       {/* Dish Add/Edit Modal */}
       {isDishFormOpen && editingDish && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fadeIn">
@@ -2059,10 +2120,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-semibold">URL Immagine (Unsplash)</label>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold">Immagine Piatto (URL o Generata con AI)</label>
+                  <button
+                    type="button"
+                    disabled={isGeneratingDishImage || !editingDish.name?.trim()}
+                    onClick={async () => {
+                      if (!editingDish.name?.trim()) return;
+                      setIsGeneratingDishImage(true);
+                      setDishImageAiError(null);
+                      try {
+                        const aiImg = await generateDishImageWithAi({
+                          name: editingDish.name,
+                          description: editingDish.description,
+                          category: editingDish.category || categories[0],
+                        });
+                        setEditingDish((prev) => (prev ? { ...prev, image: aiImg } : prev));
+                      } catch (err: unknown) {
+                        setDishImageAiError(
+                          err instanceof Error ? err.message : 'Errore nella generazione immagine AI'
+                        );
+                      } finally {
+                        setIsGeneratingDishImage(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
+                  >
+                    {isGeneratingDishImage ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Creazione AI...
+                      </>
+                    ) : (
+                      <>
+                        <Wand2 className="w-3.5 h-3.5" />
+                        Genera Immagine AI
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {editingDish.image && (
+                  <div className="w-full h-36 rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800">
+                    <img
+                      src={editingDish.image}
+                      alt={editingDish.name || 'Anteprima'}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                )}
+
+                {dishImageAiError && (
+                  <p className="text-xs text-red-500 font-medium">{dishImageAiError}</p>
+                )}
+
                 <input
-                  type="url"
+                  type="text"
+                  placeholder="https://... oppure clicca Genera Immagine AI"
                   value={editingDish.image || ''}
                   onChange={(e) => setEditingDish({ ...editingDish, image: e.target.value })}
                   className="w-full px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800 text-sm"
@@ -2104,7 +2219,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateToSupe
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-zinc-200 dark:border-zinc-800">
                 <button
                   type="button"
-                  onClick={() => setIsDishFormOpen(false)}
+                  onClick={() => {
+                    setIsDishFormOpen(false);
+                    setDishImageAiError(null);
+                  }}
                   className="px-5 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-bold"
                 >
                   Annulla
